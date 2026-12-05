@@ -67,6 +67,7 @@ impl App {
         let settings_ui = SettingsUi::from_config(&AppConfig {
             hotkeys: keys.texts.clone(),
             modes: config.modes.clone(),
+            drawing: config.drawing.clone(),
         });
 
         crate::capture::warm_up();
@@ -157,7 +158,13 @@ impl App {
 
         match crate::capture::capture_all_monitors() {
             Ok(capture) => match RegionSession::start(event_loop, capture.parts) {
-                Ok(session) => {
+                Ok(mut session) => {
+                    #[cfg(feature = "drawing")]
+                    {
+                        let color = self.config.drawing.stroke_color_xrgb();
+                        session.drawing.set_stroke_color(color);
+                        session.palette.sync_colour_fields(color);
+                    }
                     self.region = Some(session);
                     event_loop.set_control_flow(ControlFlow::Wait);
                 }
@@ -169,7 +176,19 @@ impl App {
 
     #[cfg(feature = "region")]
     fn finish_region(&mut self, event_loop: &ActiveEventLoop, outcome: SessionOutcome) {
-        self.region = None;
+        if let Some(session) = self.region.take() {
+            #[cfg(feature = "drawing")]
+            {
+                self.config
+                    .drawing
+                    .set_stroke_color_xrgb(session.drawing.stroke_color);
+                let _ = config::save(&self.config);
+            }
+            #[cfg(not(feature = "drawing"))]
+            {
+                let _ = session;
+            }
+        }
         event_loop.set_control_flow(ControlFlow::Wait);
 
         match outcome {

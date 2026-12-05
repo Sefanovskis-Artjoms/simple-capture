@@ -118,7 +118,7 @@ impl RegionOverlay {
         selection: Option<MonitorRect>,
         #[cfg(feature = "drawing")] shapes: &[&Shape],
         #[cfg(feature = "drawing")] selected: Option<&Shape>,
-        #[cfg(feature = "drawing")] palette: Option<(&ToolPalette, UiTool, i32)>,
+        #[cfg(feature = "drawing")] palette: Option<(&ToolPalette, UiTool, i32, u32, bool)>,
     ) {
         let Some(win) = self.windows.iter_mut().find(|w| w.window.id() == id) else {
             return;
@@ -135,7 +135,7 @@ fn paint_window(
     selection: Option<MonitorRect>,
     #[cfg(feature = "drawing")] shapes: &[&Shape],
     #[cfg(feature = "drawing")] selected: Option<&Shape>,
-    #[cfg(feature = "drawing")] palette: Option<(&ToolPalette, UiTool, i32)>,
+    #[cfg(feature = "drawing")] palette: Option<(&ToolPalette, UiTool, i32, u32, bool)>,
 ) {
     let Some(width) = NonZeroU32::new(win.width) else {
         return;
@@ -175,8 +175,18 @@ fn paint_window(
         if let Some(shape) = selected {
             stroke_selected_shape_chrome(&mut buffer, win_w, win_h, origin, shape);
         }
-        if let Some((pal, tool, stroke_width)) = palette {
-            palette::paint_palette(&mut buffer, win_w, win_h, origin, pal, tool, stroke_width);
+        if let Some((pal, tool, stroke_width, stroke_color, fill_enabled)) = palette {
+            palette::paint_palette(
+                &mut buffer,
+                win_w,
+                win_h,
+                origin,
+                pal,
+                tool,
+                stroke_width,
+                stroke_color,
+                fill_enabled,
+            );
         }
     }
 
@@ -264,10 +274,29 @@ fn stroke_selected_shape_chrome(
 ) {
     let fill = 0x00FF_D0_40;
     let half = HANDLE_DRAW_SIZE / 2;
-    if let Some(bounds) = shape.rect_bounds() {
+    if shape.rect_bounds().is_some() {
         for handle in RectHandle::ALL {
-            let (hx, hy) = handle.center(bounds);
-            fill_handle(buffer, width, height, hx - origin.0, hy - origin.1, half, fill);
+            if let Some((hx, hy)) = shape.handle_center_world(handle) {
+                fill_handle(
+                    buffer,
+                    width,
+                    height,
+                    hx - origin.0,
+                    hy - origin.1,
+                    half,
+                    fill,
+                );
+            }
+        }
+        if let Some((hx, hy)) = shape.rotate_handle_pos() {
+            paint_rotate_icon(
+                buffer,
+                width,
+                height,
+                hx - origin.0,
+                hy - origin.1,
+                fill,
+            );
         }
     } else if let Some((a, b)) = shape.endpoints() {
         fill_handle(
@@ -304,6 +333,46 @@ fn fill_handle(
     for dy in -half..=half {
         for dx in -half..=half {
             put(buffer, width, height, cx + dx, cy + dy, fill);
+        }
+    }
+}
+
+/// Reload / refresh arrow for the rotate grip (stays screen-upright).
+/// Bitmap traced from the rotate-right asset (clockwise, arrowhead at top-right).
+#[cfg(feature = "drawing")]
+fn paint_rotate_icon(
+    buffer: &mut [u32],
+    width: u32,
+    height: u32,
+    cx: i32,
+    cy: i32,
+    color: u32,
+) {
+    const ROWS: [&str; 16] = [
+        ".....######.....",
+        "...##########.##",
+        "..###......#####",
+        ".###........####",
+        ".##..........###",
+        "##............##",
+        "##..............",
+        "##..............",
+        "##..............",
+        "##..............",
+        "##............#.",
+        ".##..........##.",
+        ".###........###.",
+        "..###......###..",
+        "...##########...",
+        ".....######.....",
+    ];
+    let ox = cx - 8;
+    let oy = cy - 8;
+    for (row, bits) in ROWS.iter().enumerate() {
+        for (col, ch) in bits.chars().enumerate() {
+            if ch == '#' {
+                put(buffer, width, height, ox + col as i32, oy + row as i32, color);
+            }
         }
     }
 }

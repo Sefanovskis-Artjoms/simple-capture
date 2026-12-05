@@ -1,4 +1,4 @@
-//! Persisted settings (hotkeys + capture mode options).
+//! Persisted settings (hotkeys + capture mode options + drawing pen).
 
 use std::fs;
 use std::path::PathBuf;
@@ -9,6 +9,7 @@ pub const DEFAULT_ACTIVE: &str = "Ctrl+Shift+F2";
 pub const DEFAULT_ALL_SCREENS: &str = "Ctrl+Shift+F3";
 pub const DEFAULT_REGION: &str = "Ctrl+Shift+F5";
 pub const DEFAULT_OPEN_SETTINGS: &str = "Ctrl+Shift+F4";
+pub const DEFAULT_STROKE_COLOR_HEX: &str = "#E02020";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HotkeyConfig {
@@ -62,12 +63,58 @@ impl Default for ModeConfig {
     }
 }
 
+/// Pen prefs remembered across region sessions.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DrawingConfig {
+    /// Active stroke colour as `#RRGGBB`.
+    #[serde(default = "default_stroke_color_hex")]
+    pub stroke_color: String,
+}
+
+fn default_stroke_color_hex() -> String {
+    DEFAULT_STROKE_COLOR_HEX.to_owned()
+}
+
+impl Default for DrawingConfig {
+    fn default() -> Self {
+        Self {
+            stroke_color: default_stroke_color_hex(),
+        }
+    }
+}
+
+impl DrawingConfig {
+    pub fn stroke_color_xrgb(&self) -> u32 {
+        parse_hex_color(&self.stroke_color).unwrap_or(0x00E0_2020)
+    }
+
+    pub fn set_stroke_color_xrgb(&mut self, color: u32) {
+        let r = ((color >> 16) & 0xFF) as u8;
+        let g = ((color >> 8) & 0xFF) as u8;
+        let b = (color & 0xFF) as u8;
+        self.stroke_color = format!("#{r:02X}{g:02X}{b:02X}");
+    }
+}
+
+fn parse_hex_color(text: &str) -> Option<u32> {
+    let t = text.trim().strip_prefix('#').unwrap_or(text.trim());
+    if t.len() != 6 || !t.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&t[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&t[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&t[4..6], 16).ok()?;
+    Some((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AppConfig {
     #[serde(default)]
     pub hotkeys: HotkeyConfig,
     #[serde(default)]
     pub modes: ModeConfig,
+    #[serde(default)]
+    pub drawing: DrawingConfig,
 }
 
 fn config_dir() -> Option<PathBuf> {
@@ -90,6 +137,7 @@ pub fn load() -> AppConfig {
                 return AppConfig {
                     hotkeys,
                     modes: ModeConfig::default(),
+                    drawing: DrawingConfig::default(),
                 };
             }
         }

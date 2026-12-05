@@ -239,9 +239,11 @@ fn try_save(
     hotkeys::apply(manager, live, &new)?;
     ui_state.snapshot_baseline();
     ui_state.clear_field_state();
+    let existing = config::load();
     let cfg = AppConfig {
         hotkeys: draft,
         modes: ui_state.draft_modes(),
+        drawing: existing.drawing,
     };
     config::save(&cfg)?;
     crate::autostart::set_enabled(cfg.modes.start_on_logon)?;

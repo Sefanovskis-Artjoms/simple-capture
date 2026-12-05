@@ -18,8 +18,7 @@ use crate::capture::{crop_bgra, BgraImage};
 
 #[cfg(feature = "drawing")]
 use crate::drawing::{
-    hit_border as shape_hit_border, hit_handle as shape_hit_handle, DrawingState, Point, RectHandle,
-    Shape, ShapeAdjust, UiTool,
+    hit_border as shape_hit_border, DrawingState, Point, RectHandle, Shape, ShapeAdjust, UiTool,
 };
 #[cfg(feature = "drawing")]
 use palette::{PaletteHit, ToolPalette};
@@ -39,7 +38,7 @@ pub struct RegionSession {
     #[cfg(feature = "drawing")]
     pub drawing: DrawingState,
     #[cfg(feature = "drawing")]
-    palette: ToolPalette,
+    pub palette: ToolPalette,
     modifiers: ModifiersState,
     last_cursor: PhysicalPosition<f64>,
     last_cursor_window: Option<WindowId>,
@@ -81,14 +80,10 @@ impl RegionSession {
             if let Some(d) = self.drawing.draft.as_ref() {
                 shapes.push(d);
             }
-            // Handles only while Pointer can interact with the selection.
-            let selected = if matches!(self.drawing.ui_tool, UiTool::Pointer) {
-                self.drawing
-                    .selected
-                    .and_then(|i| self.drawing.shapes.get(i))
-            } else {
-                None
-            };
+            let selected = self
+                .drawing
+                .selected
+                .and_then(|i| self.drawing.shapes.get(i));
             // Hide the tool strip while creating / moving / resizing the snip.
             let hide_palette = matches!(
                 self.selection.phase,
@@ -104,6 +99,8 @@ impl RegionSession {
                         &self.palette,
                         self.drawing.ui_tool,
                         self.drawing.stroke_width,
+                        self.drawing.stroke_color,
+                        self.drawing.fill_enabled,
                     )
                 })
             };
@@ -279,6 +276,7 @@ impl RegionSession {
                         match hit {
                             PaletteHit::Tool(tool) => {
                                 self.palette.close_width_popup();
+                                self.palette.close_colour_popup();
                                 self.drawing.set_ui_tool(tool);
                                 self.paint_all();
                             }
@@ -303,6 +301,38 @@ impl RegionSession {
                                 self.palette.custom_field_focused = false;
                                 self.paint_all();
                             }
+                            PaletteHit::FillButton => {
+                                self.palette.close_width_popup();
+                                self.palette.close_colour_popup();
+                                self.drawing.toggle_fill();
+                                self.paint_all();
+                            }
+                            PaletteHit::ColourButton => {
+                                self.palette.toggle_colour_popup(
+                                    self.drawing.stroke_color,
+                                    self.overlay.desktop_bounds(),
+                                );
+                                self.paint_all();
+                            }
+                            PaletteHit::ColourPreset(c) => {
+                                self.palette.colour_field_focused = None;
+                                self.drawing.set_stroke_color(c);
+                                self.palette.sync_colour_fields(c);
+                                self.paint_all();
+                            }
+                            PaletteHit::ColourField(i) => {
+                                self.palette.colour_field_focused = Some(i);
+                                self.paint_all();
+                            }
+                            PaletteHit::ColourFormatToggle => {
+                                self.palette
+                                    .cycle_colour_format(self.drawing.stroke_color);
+                                self.paint_all();
+                            }
+                            PaletteHit::ColourPopup => {
+                                self.palette.colour_field_focused = None;
+                                self.paint_all();
+                            }
                             PaletteHit::Grip => {
                                 self.palette.begin_drag(desktop);
                             }
@@ -311,6 +341,11 @@ impl RegionSession {
                     }
                     if self.palette.width_popup_open {
                         self.palette.close_width_popup();
+                        self.paint_all();
+                        return None;
+                    }
+                    if self.palette.colour_popup_open {
+                        self.palette.close_colour_popup();
                         self.paint_all();
                         return None;
                     }
@@ -334,38 +369,14 @@ impl RegionSession {
 
                 #[cfg(feature = "drawing")]
                 {
+                    // Adjust focused shape (handles / body) before draw or pointer select.
+                    if self.try_begin_shape_adjust(desktop) {
+                        self.paint_all();
+                        return None;
+                    }
+
                     match self.drawing.ui_tool {
                         UiTool::Pointer => {
-                            if let Some(sel_idx) = self.drawing.selected {
-                                if let Some(shape) = self.drawing.shapes.get(sel_idx) {
-                                    if let Some(end) = shape.hit_endpoint(desktop) {
-                                        let _ = self.drawing.begin_endpoint_drag(end);
-                                        self.overlay.set_cursor(CursorIcon::Crosshair);
-                                        self.paint_all();
-                                        return None;
-                                    }
-                                    if let Some(bounds) = shape.rect_bounds() {
-                                        if let Some(handle) = shape_hit_handle(bounds, desktop) {
-                                            let _ =
-                                                self.drawing.begin_resize_selected(handle, desktop);
-                                            self.overlay.set_cursor(cursor_for_rect_handle(handle));
-                                            self.paint_all();
-                                            return None;
-                                        }
-                                        if shape_hit_border(bounds, desktop) {
-                                            let _ = self.drawing.begin_move_selected(desktop);
-                                            self.overlay.set_cursor(CursorIcon::Move);
-                                            self.paint_all();
-                                            return None;
-                                        }
-                                    } else if shape.hits_stroke(desktop) {
-                                        let _ = self.drawing.begin_move_selected(desktop);
-                                        self.overlay.set_cursor(CursorIcon::Move);
-                                        self.paint_all();
-                                        return None;
-                                    }
-                                }
-                            }
                             if self.drawing.select_at(desktop) {
                                 let _ = self.drawing.begin_move_selected(desktop);
                                 self.overlay.set_cursor(CursorIcon::Move);
@@ -378,6 +389,8 @@ impl RegionSession {
                                 self.selection.hit_test(desktop),
                                 SelectionHit::Interior | SelectionHit::Outside
                             ) {
+                                // Outside the focused shape: click clears focus
+                                // (empty draft discarded); drag starts the next shape.
                                 let ctrl = self.ctrl_held();
                                 self.drawing
                                     .begin_draw(Point::new(desktop.0, desktop.1), ctrl);
@@ -486,6 +499,12 @@ impl RegionSession {
                 return None;
             }
             #[cfg(feature = "drawing")]
+            if self.palette.colour_popup_open {
+                self.palette.close_colour_popup();
+                self.paint_all();
+                return None;
+            }
+            #[cfg(feature = "drawing")]
             if self.drawing.selected.is_some() || self.drawing.draft.is_some() {
                 self.drawing.clear_selection();
                 self.paint_all();
@@ -533,6 +552,47 @@ impl RegionSession {
             }
         }
 
+        #[cfg(feature = "drawing")]
+        if self.palette.colour_popup_open && self.palette.colour_field_focused.is_some() {
+            if matches!(key, Key::Named(NamedKey::Backspace)) {
+                if let Some(c) = self.palette.backspace_colour_field() {
+                    self.drawing.set_stroke_color(c);
+                }
+                self.paint_all();
+                return None;
+            }
+            if matches!(key, Key::Named(NamedKey::Enter)) {
+                if let Some(c) = self.palette.apply_colour_fields() {
+                    self.drawing.set_stroke_color(c);
+                    self.palette.sync_colour_fields(c);
+                }
+                self.palette.colour_field_focused = None;
+                self.paint_all();
+                return None;
+            }
+            let chars: String = text
+                .map(|t| t.to_string())
+                .or_else(|| match key {
+                    Key::Character(c) => Some(c.to_string()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let mut any = false;
+            for ch in chars.chars() {
+                let before = self.palette.colour_fields.clone();
+                if let Some(c) = self.palette.type_colour_char(ch) {
+                    self.drawing.set_stroke_color(c);
+                    any = true;
+                } else if self.palette.colour_fields != before {
+                    any = true;
+                }
+            }
+            if any {
+                self.paint_all();
+                return None;
+            }
+        }
+
         if matches!(self.selection.phase, SelectionPhase::Selected) {
             #[cfg(feature = "drawing")]
             if matches!(
@@ -568,6 +628,74 @@ impl RegionSession {
         None
     }
 
+    /// Start move / resize / rotate / endpoint drag on the focused shape.
+    #[cfg(feature = "drawing")]
+    fn try_begin_shape_adjust(&mut self, desktop: (i32, i32)) -> bool {
+        let Some(sel_idx) = self.drawing.selected else {
+            return false;
+        };
+        let Some(shape) = self.drawing.shapes.get(sel_idx) else {
+            return false;
+        };
+        if let Some(end) = shape.hit_endpoint(desktop) {
+            let _ = self.drawing.begin_endpoint_drag(end);
+            self.overlay.set_cursor(CursorIcon::Crosshair);
+            return true;
+        }
+        if shape.hit_rotate_handle(desktop) {
+            let _ = self.drawing.begin_rotate_selected(desktop);
+            self.overlay.set_cursor(CursorIcon::Crosshair);
+            return true;
+        }
+        if let Some(handle) = shape.hit_rect_handle(desktop) {
+            let _ = self.drawing.begin_resize_selected(handle, desktop);
+            self.overlay.set_cursor(cursor_for_rect_handle(handle));
+            return true;
+        }
+        if let Some(bounds) = shape.rect_bounds() {
+            let on_body = if shape.filled() || shape.is_rotated() {
+                shape.hits_stroke(desktop)
+            } else {
+                shape_hit_border(bounds, desktop)
+            };
+            if on_body {
+                let _ = self.drawing.begin_move_selected(desktop);
+                self.overlay.set_cursor(CursorIcon::Move);
+                return true;
+            }
+        } else if shape.hits_stroke(desktop) {
+            let _ = self.drawing.begin_move_selected(desktop);
+            self.overlay.set_cursor(CursorIcon::Move);
+            return true;
+        }
+        false
+    }
+
+    #[cfg(feature = "drawing")]
+    fn hover_cursor_for_selected(&self, desktop: (i32, i32)) -> Option<CursorIcon> {
+        let sel_idx = self.drawing.selected?;
+        let shape = self.drawing.shapes.get(sel_idx)?;
+        if shape.hit_endpoint(desktop).is_some() || shape.hit_rotate_handle(desktop) {
+            return Some(CursorIcon::Crosshair);
+        }
+        if let Some(h) = shape.hit_rect_handle(desktop) {
+            return Some(cursor_for_rect_handle(h));
+        }
+        if let Some(bounds) = shape.rect_bounds() {
+            let on_body = if shape.filled() || shape.is_rotated() {
+                shape.hits_stroke(desktop)
+            } else {
+                shape_hit_border(bounds, desktop)
+            };
+            if on_body {
+                return Some(CursorIcon::Move);
+            }
+        } else if shape.hits_stroke(desktop) {
+            return Some(CursorIcon::Move);
+        }
+        None
+    }
+
     fn update_hover_cursor(&self, desktop: (i32, i32)) {
         #[cfg(feature = "drawing")]
         if self.palette.hit_test(desktop).is_some() {
@@ -585,28 +713,11 @@ impl RegionSession {
             SelectionHit::Interior | SelectionHit::Outside => {
                 #[cfg(feature = "drawing")]
                 {
+                    if let Some(cursor) = self.hover_cursor_for_selected(desktop) {
+                        self.overlay.set_cursor(cursor);
+                        return;
+                    }
                     if matches!(self.drawing.ui_tool, UiTool::Pointer) {
-                        if let Some(sel_idx) = self.drawing.selected {
-                            if let Some(shape) = self.drawing.shapes.get(sel_idx) {
-                                if shape.hit_endpoint(desktop).is_some() {
-                                    self.overlay.set_cursor(CursorIcon::Crosshair);
-                                    return;
-                                }
-                                if let Some(bounds) = shape.rect_bounds() {
-                                    if let Some(h) = shape_hit_handle(bounds, desktop) {
-                                        self.overlay.set_cursor(cursor_for_rect_handle(h));
-                                        return;
-                                    }
-                                    if shape_hit_border(bounds, desktop) {
-                                        self.overlay.set_cursor(CursorIcon::Move);
-                                        return;
-                                    }
-                                } else if shape.hits_stroke(desktop) {
-                                    self.overlay.set_cursor(CursorIcon::Move);
-                                    return;
-                                }
-                            }
-                        }
                         if self.drawing.hit_shape_index(desktop).is_some() {
                             self.overlay.set_cursor(CursorIcon::Move);
                         } else {

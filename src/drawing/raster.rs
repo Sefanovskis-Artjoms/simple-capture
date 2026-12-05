@@ -1,27 +1,52 @@
 //! Rasterize shapes onto softbuffer (xRGB) or BGRA buffers.
 
 use super::shape::{Point, Shape};
-use super::{COLOR_RED_BGRA, COLOR_RED_XRGB};
+use super::COLOR_RED_BGRA;
 
 pub fn draw_shape_xrgb(buf: &mut [u32], width: u32, height: u32, shape: &Shape) {
     let sw = shape.stroke_width().max(1);
+    let color = shape.stroke_color() & 0x00FF_FFFF;
     match shape {
-        Shape::Rect { a, b, .. } => stroke_rect(buf, width, height, *a, *b, sw, COLOR_RED_XRGB),
-        Shape::Line { a, b, .. } => stroke_line(buf, width, height, *a, *b, sw, COLOR_RED_XRGB),
-        Shape::Arrow { a, b, .. } => {
-            stroke_line(buf, width, height, *a, *b, sw, COLOR_RED_XRGB);
-            stroke_arrow_head(buf, width, height, *a, *b, sw, COLOR_RED_XRGB);
+        Shape::Rect { a, b, filled, .. } => {
+            if shape.is_rotated() {
+                if let Some(corners) = shape.rotated_corners() {
+                    if *filled {
+                        fill_polygon(buf, width, height, &corners, color);
+                    }
+                    stroke_polygon(buf, width, height, &corners, sw, color);
+                }
+            } else {
+                if *filled {
+                    fill_rect(buf, width, height, *a, *b, color);
+                }
+                stroke_rect(buf, width, height, *a, *b, sw, color);
+            }
         }
-        Shape::Circle { a, b, .. } => {
-            stroke_ellipse(buf, width, height, *a, *b, sw, COLOR_RED_XRGB)
+        Shape::Line { a, b, .. } => stroke_line(buf, width, height, *a, *b, sw, color),
+        Shape::Arrow { a, b, .. } => {
+            stroke_line(buf, width, height, *a, *b, sw, color);
+            stroke_arrow_head(buf, width, height, *a, *b, sw, color);
+        }
+        Shape::Circle { a, b, filled, .. } => {
+            if shape.is_rotated() {
+                if *filled {
+                    fill_ellipse_rotated(buf, width, height, shape, color);
+                }
+                stroke_ellipse_rotated(buf, width, height, shape, sw, color);
+            } else {
+                if *filled {
+                    fill_ellipse(buf, width, height, *a, *b, color);
+                }
+                stroke_ellipse(buf, width, height, *a, *b, sw, color);
+            }
         }
         Shape::Freehand { points, .. } => {
             for w in points.windows(2) {
-                stroke_line(buf, width, height, w[0], w[1], sw, COLOR_RED_XRGB);
+                stroke_line(buf, width, height, w[0], w[1], sw, color);
             }
         }
         Shape::Text { at, content, .. } => {
-            stroke_text_placeholder(buf, width, height, *at, content, COLOR_RED_XRGB);
+            stroke_text_placeholder(buf, width, height, *at, content, color);
         }
     }
 }
@@ -143,6 +168,18 @@ fn stroke_line(
     }
 }
 
+fn fill_rect(buf: &mut [u32], width: u32, height: u32, a: Point, b: Point, color: u32) {
+    let left = a.x.min(b.x);
+    let right = a.x.max(b.x);
+    let top = a.y.min(b.y);
+    let bottom = a.y.max(b.y);
+    for y in top..=bottom {
+        for x in left..=right {
+            put(buf, width, height, x, y, color);
+        }
+    }
+}
+
 fn stroke_rect(
     buf: &mut [u32],
     width: u32,
@@ -163,6 +200,30 @@ fn stroke_rect(
     for y in top..=bottom {
         thick(buf, width, height, left, y, sw, color);
         thick(buf, width, height, right, y, sw, color);
+    }
+}
+
+fn fill_ellipse(buf: &mut [u32], width: u32, height: u32, a: Point, b: Point, color: u32) {
+    let left = a.x.min(b.x);
+    let right = a.x.max(b.x);
+    let top = a.y.min(b.y);
+    let bottom = a.y.max(b.y);
+    let rx = ((right - left) as f64) / 2.0;
+    let ry = ((bottom - top) as f64) / 2.0;
+    if rx < 0.5 || ry < 0.5 {
+        fill_rect(buf, width, height, a, b, color);
+        return;
+    }
+    let cx = left as f64 + rx;
+    let cy = top as f64 + ry;
+    for y in top..=bottom {
+        for x in left..=right {
+            let nx = (x as f64 - cx) / rx;
+            let ny = (y as f64 - cy) / ry;
+            if nx * nx + ny * ny <= 1.0 {
+                put(buf, width, height, x, y, color);
+            }
+        }
     }
 }
 
@@ -255,6 +316,134 @@ fn plot4(
     thick(buf, width, height, cx - x, cy - y, sw, color);
 }
 
+fn stroke_polygon(
+    buf: &mut [u32],
+    width: u32,
+    height: u32,
+    corners: &[Point],
+    sw: i32,
+    color: u32,
+) {
+    if corners.len() < 2 {
+        return;
+    }
+    for i in 0..corners.len() {
+        let a = corners[i];
+        let b = corners[(i + 1) % corners.len()];
+        stroke_line(buf, width, height, a, b, sw, color);
+    }
+}
+
+/// Scanline fill for a convex polygon (rotated rect corners).
+fn fill_polygon(buf: &mut [u32], width: u32, height: u32, corners: &[Point], color: u32) {
+    if corners.len() < 3 {
+        return;
+    }
+    let mut min_y = corners[0].y;
+    let mut max_y = corners[0].y;
+    for p in corners.iter().skip(1) {
+        min_y = min_y.min(p.y);
+        max_y = max_y.max(p.y);
+    }
+    let n = corners.len();
+    for y in min_y..=max_y {
+        let mut xs: Vec<i32> = Vec::with_capacity(n);
+        for i in 0..n {
+            let a = corners[i];
+            let b = corners[(i + 1) % n];
+            if (a.y <= y && b.y > y) || (b.y <= y && a.y > y) {
+                let t = (y - a.y) as f64 / (b.y - a.y) as f64;
+                xs.push(a.x + ((b.x - a.x) as f64 * t).round() as i32);
+            }
+        }
+        xs.sort_unstable();
+        let mut i = 0;
+        while i + 1 < xs.len() {
+            let x0 = xs[i];
+            let x1 = xs[i + 1];
+            for x in x0..=x1 {
+                put(buf, width, height, x, y, color);
+            }
+            i += 2;
+        }
+    }
+}
+
+fn fill_ellipse_rotated(buf: &mut [u32], width: u32, height: u32, shape: &Shape, color: u32) {
+    let Some(bounds) = shape.rect_bounds() else {
+        return;
+    };
+    let Some((cx, cy)) = shape.center_f() else {
+        return;
+    };
+    let rx = bounds.width as f64 / 2.0;
+    let ry = bounds.height as f64 / 2.0;
+    if rx < 0.5 || ry < 0.5 {
+        return;
+    }
+    // World AABB of the rotated ellipse ≈ rotated corners of the local box.
+    let Some(corners) = shape.rotated_corners() else {
+        return;
+    };
+    let min_x = corners.iter().map(|p| p.x).min().unwrap_or(0);
+    let max_x = corners.iter().map(|p| p.x).max().unwrap_or(0);
+    let min_y = corners.iter().map(|p| p.y).min().unwrap_or(0);
+    let max_y = corners.iter().map(|p| p.y).max().unwrap_or(0);
+    let theta = shape.rotation();
+    let (s, c) = (-theta).sin_cos();
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let dx = x as f64 - cx;
+            let dy = y as f64 - cy;
+            let lx = dx * c - dy * s;
+            let ly = dx * s + dy * c;
+            let nx = lx / rx;
+            let ny = ly / ry;
+            if nx * nx + ny * ny <= 1.0 {
+                put(buf, width, height, x, y, color);
+            }
+        }
+    }
+}
+
+fn stroke_ellipse_rotated(
+    buf: &mut [u32],
+    width: u32,
+    height: u32,
+    shape: &Shape,
+    sw: i32,
+    color: u32,
+) {
+    let Some(bounds) = shape.rect_bounds() else {
+        return;
+    };
+    let Some((cx, cy)) = shape.center_f() else {
+        return;
+    };
+    let rx = bounds.width as f64 / 2.0;
+    let ry = bounds.height as f64 / 2.0;
+    if rx < 0.5 && ry < 0.5 {
+        thick(buf, width, height, cx.round() as i32, cy.round() as i32, sw, color);
+        return;
+    }
+    let steps = ((rx.max(ry) * std::f64::consts::TAU).ceil() as i32).clamp(32, 720);
+    let theta = shape.rotation();
+    let (rs, rc) = theta.sin_cos();
+    let mut prev: Option<Point> = None;
+    for i in 0..=steps {
+        let t = std::f64::consts::TAU * (i as f64) / (steps as f64);
+        let lx = rx * t.cos();
+        let ly = ry * t.sin();
+        let wx = cx + lx * rc - ly * rs;
+        let wy = cy + lx * rs + ly * rc;
+        let p = Point::new(wx.round() as i32, wy.round() as i32);
+        if let Some(prev_p) = prev {
+            stroke_line(buf, width, height, prev_p, p, sw, color);
+        }
+        prev = Some(p);
+    }
+}
+
 fn stroke_arrow_head(
     buf: &mut [u32],
     width: u32,
@@ -335,7 +524,14 @@ fn glyph_rows(ch: char) -> [u8; 7] {
         'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
         'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
         'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
+        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
+        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
+        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
+        'D' => [0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110],
+        '#' => [0b01010, 0b01010, 0b11111, 0b01010, 0b11111, 0b01010, 0b01010],
         ' ' => [0; 7],
+        'A'..='Z' => [0b11111, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11111],
         '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
         '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
         '2' => [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],

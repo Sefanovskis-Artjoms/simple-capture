@@ -156,6 +156,8 @@ impl ResizeAnchor {
 
 pub const HANDLE_HIT: i32 = 8;
 pub const BORDER_HIT: i32 = 8;
+/// Distance from mid-top edge to the rotate grip (local −Y).
+pub const ROTATE_HANDLE_OFFSET: i32 = 28;
 
 pub fn hit_handle(rect: MonitorRect, at: (i32, i32)) -> Option<RectHandle> {
     for handle in RectHandle::ALL {
