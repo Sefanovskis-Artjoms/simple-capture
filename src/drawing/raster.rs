@@ -40,9 +40,11 @@ pub fn draw_shape_xrgb(buf: &mut [u32], width: u32, height: u32, shape: &Shape) 
                 stroke_ellipse(buf, width, height, *a, *b, sw, color);
             }
         }
-        Shape::Freehand { points, .. } => {
-            for w in points.windows(2) {
-                stroke_line(buf, width, height, w[0], w[1], sw, color);
+        Shape::Freehand { .. } => {
+            if let Some(points) = shape.freehand_world_points() {
+                for w in points.windows(2) {
+                    stroke_line(buf, width, height, w[0], w[1], sw, color);
+                }
             }
         }
         Shape::Text { at, content, .. } => {

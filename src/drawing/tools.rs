@@ -9,6 +9,7 @@ pub enum UiTool {
     Line,
     Arrow,
     Circle,
+    Freehand,
 }
 
 impl UiTool {
@@ -23,6 +24,7 @@ impl UiTool {
             UiTool::Line => Some(Tool::Line),
             UiTool::Arrow => Some(Tool::Arrow),
             UiTool::Circle => Some(Tool::Circle),
+            UiTool::Freehand => Some(Tool::Freehand),
         }
     }
 }

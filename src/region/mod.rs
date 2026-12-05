@@ -384,7 +384,11 @@ impl RegionSession {
                             self.paint_all();
                             return None;
                         }
-                        UiTool::Rectangle | UiTool::Line | UiTool::Arrow | UiTool::Circle => {
+                        UiTool::Rectangle
+                        | UiTool::Line
+                        | UiTool::Arrow
+                        | UiTool::Circle
+                        | UiTool::Freehand => {
                             if matches!(
                                 self.selection.hit_test(desktop),
                                 SelectionHit::Interior | SelectionHit::Outside
@@ -652,18 +656,14 @@ impl RegionSession {
             self.overlay.set_cursor(cursor_for_rect_handle(handle));
             return true;
         }
-        if let Some(bounds) = shape.rect_bounds() {
-            let on_body = if shape.filled() || shape.is_rotated() {
-                shape.hits_stroke(desktop)
-            } else {
-                shape_hit_border(bounds, desktop)
-            };
-            if on_body {
-                let _ = self.drawing.begin_move_selected(desktop);
-                self.overlay.set_cursor(CursorIcon::Move);
-                return true;
-            }
-        } else if shape.hits_stroke(desktop) {
+        let on_body = if shape.prefers_stroke_body_hit() {
+            shape.hits_stroke(desktop)
+        } else if let Some(bounds) = shape.rect_bounds() {
+            shape_hit_border(bounds, desktop)
+        } else {
+            shape.hits_stroke(desktop)
+        };
+        if on_body {
             let _ = self.drawing.begin_move_selected(desktop);
             self.overlay.set_cursor(CursorIcon::Move);
             return true;
@@ -681,16 +681,14 @@ impl RegionSession {
         if let Some(h) = shape.hit_rect_handle(desktop) {
             return Some(cursor_for_rect_handle(h));
         }
-        if let Some(bounds) = shape.rect_bounds() {
-            let on_body = if shape.filled() || shape.is_rotated() {
-                shape.hits_stroke(desktop)
-            } else {
-                shape_hit_border(bounds, desktop)
-            };
-            if on_body {
-                return Some(CursorIcon::Move);
-            }
-        } else if shape.hits_stroke(desktop) {
+        let on_body = if shape.prefers_stroke_body_hit() {
+            shape.hits_stroke(desktop)
+        } else if let Some(bounds) = shape.rect_bounds() {
+            shape_hit_border(bounds, desktop)
+        } else {
+            shape.hits_stroke(desktop)
+        };
+        if on_body {
             return Some(CursorIcon::Move);
         }
         None

@@ -70,6 +70,8 @@ pub enum Shape {
         points: Vec<Point>,
         stroke_width: i32,
         stroke_color: u32,
+        /// Rotation around the polyline AABB centre (radians).
+        rotation: f64,
     },
     Text {
         at: Point,
@@ -116,6 +118,7 @@ impl Shape {
                 points: vec![at],
                 stroke_width,
                 stroke_color,
+                rotation: 0.0,
             },
             Tool::Text => Shape::Text {
                 at,
@@ -271,10 +274,12 @@ impl Shape {
                 points,
                 stroke_width,
                 stroke_color,
+                rotation,
             } => Shape::Freehand {
                 points: points.iter().map(|p| p.offset(dx, dy)).collect(),
                 stroke_width: *stroke_width,
                 stroke_color: *stroke_color,
+                rotation: *rotation,
             },
             Shape::Text {
                 at,
@@ -290,25 +295,37 @@ impl Shape {
         }
     }
 
-    /// Rect / ellipse support a rotate grip; others do not.
+    /// Rect / ellipse / freehand support a rotate grip.
     pub fn supports_rotation(&self) -> bool {
-        matches!(self, Shape::Rect { .. } | Shape::Circle { .. })
+        matches!(
+            self,
+            Shape::Rect { .. } | Shape::Circle { .. } | Shape::Freehand { .. }
+        )
     }
 
     pub fn rotation(&self) -> f64 {
         match self {
-            Shape::Rect { rotation, .. } | Shape::Circle { rotation, .. } => *rotation,
+            Shape::Rect { rotation, .. }
+            | Shape::Circle { rotation, .. }
+            | Shape::Freehand { rotation, .. } => *rotation,
             _ => 0.0,
         }
     }
 
     pub fn set_rotation(&mut self, rotation: f64) {
         match self {
-            Shape::Rect { rotation: r, .. } | Shape::Circle { rotation: r, .. } => {
+            Shape::Rect { rotation: r, .. }
+            | Shape::Circle { rotation: r, .. }
+            | Shape::Freehand { rotation: r, .. } => {
                 *r = normalize_angle(rotation);
             }
             _ => {}
         }
+    }
+
+    /// Prefer stroke hit for move (vs AABB border), e.g. freehand / filled / rotated.
+    pub fn prefers_stroke_body_hit(&self) -> bool {
+        matches!(self, Shape::Freehand { .. }) || self.filled() || self.is_rotated()
     }
 
     pub fn is_rotated(&self) -> bool {
@@ -410,7 +427,7 @@ impl Shape {
         }
     }
 
-    /// Axis-aligned bounds for rectangle / ellipse chrome.
+    /// Axis-aligned bounds for rectangle / ellipse / freehand chrome.
     pub fn rect_bounds(&self) -> Option<MonitorRect> {
         match self {
             Shape::Rect { a, b, .. } | Shape::Circle { a, b, .. } => {
@@ -425,6 +442,7 @@ impl Shape {
                     height: (bottom - top).max(0) as u32,
                 })
             }
+            Shape::Freehand { points, .. } => points_bounds(points),
             _ => None,
         }
     }
@@ -435,7 +453,18 @@ impl Shape {
                 *a = Point::new(rect.x, rect.y);
                 *b = Point::new(rect.x + rect.width as i32, rect.y + rect.height as i32);
             }
+            Shape::Freehand { points, .. } => {
+                let src = points.clone();
+                *points = scale_points_to_bounds(&src, rect);
+            }
             _ => {}
+        }
+    }
+
+    /// Scale freehand from a frozen source polyline into `rect` (stable across drag frames).
+    pub fn set_freehand_from_scaled(&mut self, src: &[Point], rect: MonitorRect) {
+        if let Shape::Freehand { points, .. } = self {
+            *points = scale_points_to_bounds(src, rect);
         }
     }
 
@@ -517,6 +546,13 @@ impl Shape {
                         .is_some_and(|r| hit_ellipse_stroke(r, local, tol))
                 }
             }
+            Shape::Freehand { points, .. } => {
+                if points.len() < 2 {
+                    return false;
+                }
+                let local = self.world_to_local(at);
+                points.windows(2).any(|w| dist_point_to_segment(local, w[0], w[1]) <= tol)
+            }
             _ => false,
         }
     }
@@ -554,7 +590,7 @@ impl Shape {
 
     pub fn is_too_small(&self) -> bool {
         match self {
-            Shape::Rect { .. } | Shape::Circle { .. } => self
+            Shape::Rect { .. } | Shape::Circle { .. } | Shape::Freehand { .. } => self
                 .rect_bounds()
                 .is_some_and(|b| b.width < 2 || b.height < 2),
             Shape::Line { a, b, .. } | Shape::Arrow { a, b, .. } => {
@@ -563,6 +599,78 @@ impl Shape {
             _ => false,
         }
     }
+
+    /// Polyline points mapped into world space (applies rotation).
+    pub fn freehand_world_points(&self) -> Option<Vec<Point>> {
+        match self {
+            Shape::Freehand { points, .. } => {
+                if self.is_rotated() {
+                    Some(
+                        points
+                            .iter()
+                            .map(|p| {
+                                let (x, y) = self.local_to_world((p.x, p.y));
+                                Point::new(x, y)
+                            })
+                            .collect(),
+                    )
+                } else {
+                    Some(points.clone())
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+fn points_bounds(points: &[Point]) -> Option<MonitorRect> {
+    let mut iter = points.iter();
+    let first = iter.next()?;
+    let mut left = first.x;
+    let mut right = first.x;
+    let mut top = first.y;
+    let mut bottom = first.y;
+    for p in iter {
+        left = left.min(p.x);
+        right = right.max(p.x);
+        top = top.min(p.y);
+        bottom = bottom.max(p.y);
+    }
+    Some(MonitorRect {
+        x: left,
+        y: top,
+        width: (right - left).max(0) as u32,
+        height: (bottom - top).max(0) as u32,
+    })
+}
+
+fn scale_points_to_bounds(src: &[Point], rect: MonitorRect) -> Vec<Point> {
+    let Some(old) = points_bounds(src) else {
+        return src.to_vec();
+    };
+    let ox = old.x as f64;
+    let oy = old.y as f64;
+    let ow = old.width as f64;
+    let oh = old.height as f64;
+    let nx = rect.x as f64;
+    let ny = rect.y as f64;
+    let nw = rect.width as f64;
+    let nh = rect.height as f64;
+    src.iter()
+        .map(|p| {
+            let x = if ow < 1.0 {
+                nx + nw * 0.5
+            } else {
+                nx + (p.x as f64 - ox) / ow * nw
+            };
+            let y = if oh < 1.0 {
+                ny + nh * 0.5
+            } else {
+                ny + (p.y as f64 - oy) / oh * nh
+            };
+            Point::new(x.round() as i32, y.round() as i32)
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

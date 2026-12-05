@@ -46,6 +46,8 @@ pub enum ShapeAdjust {
         rotation: f64,
         /// World position of the fixed opposite point (keeps resize stable when rotated).
         fixed_world: (f64, f64),
+        /// Freehand points at gesture start — scale from these every frame (no drift).
+        start_freehand: Option<Vec<Point>>,
     },
     Rotating {
         index: usize,
@@ -162,6 +164,7 @@ impl DrawingState {
                 pivot,
                 rotation,
                 fixed_world,
+                start_freehand,
             } => {
                 let idx = *index;
                 let handle = *handle;
@@ -178,7 +181,11 @@ impl DrawingState {
                 };
                 let rect = anchor.apply(handle, local);
                 if let Some(shape) = self.shapes.get_mut(idx) {
-                    shape.set_rect_bounds(rect);
+                    if let Some(src) = start_freehand.as_ref() {
+                        shape.set_freehand_from_scaled(src, rect);
+                    } else {
+                        shape.set_rect_bounds(rect);
+                    }
                     if rotation.abs() > 1e-6 {
                         if let Some(bounds) = shape.rect_bounds() {
                             let (flx, fly) = fixed_local_for_handle(handle, bounds);
@@ -291,6 +298,10 @@ impl DrawingState {
         } else {
             (flx as f64, fly as f64)
         };
+        let start_freehand = match shape {
+            Shape::Freehand { points, .. } => Some(points.clone()),
+            _ => None,
+        };
         self.adjust = ShapeAdjust::ResizingRect {
             index,
             handle,
@@ -298,6 +309,7 @@ impl DrawingState {
             pivot,
             rotation,
             fixed_world,
+            start_freehand,
         };
         true
     }

@@ -10,7 +10,7 @@ use crate::drawing::{
 pub const BUTTON: i32 = 32;
 pub const GAP: i32 = 8;
 pub const PAD: i32 = 6;
-pub const DRAW_TOOL_COUNT: i32 = 5;
+pub const DRAW_TOOL_COUNT: i32 = 6;
 /// Draw tools + width + fill + colour.
 pub const STRIP_SLOTS: i32 = DRAW_TOOL_COUNT + 3;
 pub const STRIP_W: i32 = PAD * 2 + BUTTON * STRIP_SLOTS + GAP * (STRIP_SLOTS - 1);
@@ -113,8 +113,9 @@ impl Default for ToolPalette {
     }
 }
 
-const TOOLS: [UiTool; 5] = [
+const TOOLS: [UiTool; 6] = [
     UiTool::Pointer,
+    UiTool::Freehand,
     UiTool::Rectangle,
     UiTool::Line,
     UiTool::Arrow,
@@ -1150,6 +1151,28 @@ fn paint_tool_button(
                 "...#........#...",
                 "....##....##....",
                 "......####......",
+            ];
+            blit_icon(buffer, width, height, cx - 8, cy - 8, &ROWS, accent);
+        }
+        UiTool::Freehand => {
+            // Pen tip traced from asset (diagonal, tip bottom-left).
+            const ROWS: [&str; 16] = [
+                "............###.",
+                "...........#####",
+                "..........######",
+                ".........#.#####",
+                "........###.###.",
+                ".......#####.#..",
+                "......#######...",
+                ".....#######....",
+                "....#######.....",
+                "...#######......",
+                "..#######.......",
+                ".#######........",
+                ".######.........",
+                "######..........",
+                "#####...........",
+                "###.............",
             ];
             blit_icon(buffer, width, height, cx - 8, cy - 8, &ROWS, accent);
         }
